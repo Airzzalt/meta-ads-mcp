@@ -394,9 +394,16 @@ function buildServer() {
 const app = express();
 app.use(express.json({ limit: "2mb" }));
 
+// The key may arrive three ways, so every MCP client can connect:
+//   1. Authorization: Bearer <key>   (bots that support headers)
+//   2. x-api-key: <key>              (Claude custom connectors "Request headers" option)
+//   3. in the URL: /mcp/<key>        (clients with no header support — Claude "no authentication" connectors)
 function checkApiKey(req, res, next) {
   const header = req.headers["authorization"] || "";
-  const given = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const given =
+    (header.startsWith("Bearer ") ? header.slice(7).trim() : "") ||
+    String(req.headers["x-api-key"] || "").trim() ||
+    String(req.params.key || "").trim();
   const a = Buffer.from(given);
   const b = Buffer.from(MCP_API_KEY);
   const valid = MCP_API_KEY.length > 0 && a.length === b.length && timingSafeEqual(a, b);
@@ -407,7 +414,7 @@ function checkApiKey(req, res, next) {
 }
 
 // Stateless MCP: a fresh server+transport per request, so Render can restart or scale freely.
-app.post("/mcp", checkApiKey, async (req, res) => {
+app.post(["/mcp", "/mcp/:key"], checkApiKey, async (req, res) => {
   const server = buildServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on("close", () => { transport.close(); server.close(); });
@@ -419,8 +426,8 @@ app.post("/mcp", checkApiKey, async (req, res) => {
     if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
   }
 });
-app.get("/mcp", checkApiKey, (_req, res) => res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Use POST for this stateless MCP endpoint" }, id: null }));
-app.delete("/mcp", checkApiKey, (_req, res) => res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Sessions are not used" }, id: null }));
+app.get(["/mcp", "/mcp/:key"], checkApiKey, (_req, res) => res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Use POST for this stateless MCP endpoint" }, id: null }));
+app.delete(["/mcp", "/mcp/:key"], checkApiKey, (_req, res) => res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Sessions are not used" }, id: null }));
 
 app.get("/health", (_req, res) => res.json({ ok: true, api_version: META_API_VERSION, token_set: Boolean(META_ACCESS_TOKEN), api_key_set: Boolean(MCP_API_KEY) }));
 
